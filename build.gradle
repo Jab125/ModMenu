@@ -1,22 +1,28 @@
 plugins {
-	id 'fabric-loom' version '1.13-SNAPSHOT'
+	id 'net.fabricmc.fabric-loom-remap' version '1.19-SNAPSHOT'
 }
 
-apply from: 'https://raw.githubusercontent.com/TerraformersMC/GradleScripts/2.7/ferry.gradle'
+// TODO update Ferry to support fabric-loom-remap
+def scriptUrl = 'https://raw.githubusercontent.com/TerraformersMC/GradleScripts/3.2/ferry.gradle'
+def scriptText = URI.create(scriptUrl).toURL().text.replace("net.fabricmc.fabric-loom", "net.fabricmc.fabric-loom-remap")
+def patchedScript = new File(project.buildDir, 'tmp/patched-fabric-mod' + scriptUrl.hashCode() + '.gradle')
+patchedScript.parentFile.mkdirs()
+patchedScript.text = scriptText
+apply from: patchedScript
 
 dependencies {
     minecraft "com.mojang:minecraft:$project.minecraft_version"
     mappings loom.officialMojangMappings()
 
-    mod "fabric-loader", "net.fabricmc:fabric-loader:$project.loader_version"
+    modImplementation "net.fabricmc:fabric-loader:$project.loader_version"
 
-	includeMod "fabric-api", fabricApi.module("fabric-api-base", project.fabric_version)
-    includeMod "fabric-api", fabricApi.module("fabric-resource-loader-v1", project.fabric_version)
-    includeMod "fabric-api", fabricApi.module("fabric-screen-api-v1", project.fabric_version)
-    includeMod "fabric-api", fabricApi.module("fabric-key-binding-api-v1", project.fabric_version)
-    includeMod "fabric-api", fabricApi.module("fabric-lifecycle-events-v1", project.fabric_version)
+	modImplementation include(fabricApi.module("fabric-api-base", project.fabric_version))
+    modImplementation include(fabricApi.module("fabric-resource-loader-v1", project.fabric_version))
+    modImplementation include(fabricApi.module("fabric-screen-api-v1", project.fabric_version))
+    modImplementation include(fabricApi.module("fabric-key-binding-api-v1", project.fabric_version))
+    modImplementation include(fabricApi.module("fabric-lifecycle-events-v1", project.fabric_version))
 
-    includeMod "text-placeholder-api", "eu.pb4:placeholder-api:${project.text_placeholder_api_version}"
+    modCompileOnly include("eu.pb4:placeholder-api:${project.text_placeholder_api_version}")
 
 	compileOnly "org.quiltmc:quilt-loader:$project.quilt_loader_version"
 }
