@@ -7,6 +7,8 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.DynamicCommandExceptionType;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import com.terraformersmc.modmenu.gui.ModsScreen;
 import com.terraformersmc.modmenu.util.mod.Mod;
 import net.minecraft.client.resources.language.I18n;
@@ -17,13 +19,66 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiPredicate;
 
 public class SearchArgumentType implements ArgumentType<SearchArgumentType.Search> {
     public static final char TAG_CHARACTER = '@';
     public static final String TAG_STRING = TAG_CHARACTER + ""; // This gets resolved to a constant at compile time
+    public static final char NEGATION_CHARACTER = '!';
+    public static final String NEGATION_STRING = NEGATION_CHARACTER + "";
     public static SearchArgumentType search() {
         return new SearchArgumentType();
+    }
+
+    private static CompletableFuture<Suggestions> getSuggestions(CommandContext<ModsScreen> context, SuggestionsBuilder builder) throws CommandSyntaxException {
+        var reader = new StringReader(builder.getInput());
+        reader.setCursor(builder.getStart());
+        return getSuggestions(reader, context, builder, false);
+    }
+    private static CompletableFuture<Suggestions> getSuggestions(StringReader reader, CommandContext<ModsScreen> context, SuggestionsBuilder builder, boolean inverted) throws CommandSyntaxException {
+        if (reader.getRemainingLength() > 0 && reader.peek() == NEGATION_CHARACTER) {
+            if (inverted) return builder.buildFuture();
+            reader.skip();
+            return getSuggestions(reader, context, builder, true);
+        }
+        if (reader.getRemainingLength() == 0 || reader.peek() != TAG_CHARACTER) return builder.buildFuture();
+        reader.read();
+        var str = reader.getRemaining();
+        char quote = '"';
+        if (str.startsWith("'")) {
+            quote = '\'';
+            reader = new StringReader(str + "'");
+        } else if (str.startsWith("\"")) {
+            reader = new StringReader(str + "\"");
+        }
+
+        String parse = StringArgumentType.string().parse(reader);
+
+        for (TagSearchType value : collectAllTags()) {
+            // Non-English tags often use characters not allowed in unquoted strings, for those we surround them with quotes using their preferred quote if supplied, and escape any remaining illegal characters
+            if (value.search().contains(parse)) {
+                boolean useQuotes = false;
+                for (char c : value.search().toCharArray()) {
+                    if (!StringReader.isAllowedInUnquotedString(c)) {
+                        useQuotes = true;
+                        break;
+                    }
+                }
+                String formattedSearch;
+                if (useQuotes) {
+                    formattedSearch = quote + value.search().replace("\\", "\\\\").replace(quote + "", "\\" + quote) + quote;
+                } else {
+                    formattedSearch = value.search();
+                }
+                formattedSearch = TAG_CHARACTER + formattedSearch;
+
+                if (inverted) formattedSearch = NEGATION_CHARACTER + formattedSearch;
+
+                builder.suggest(formattedSearch);
+            }
+        }
+        return builder.buildFuture();
     }
 
     record TagSearchType(String search, BiPredicate<ModsScreen, Mod> matches, @Nullable TextColor color) {}
@@ -54,43 +109,7 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
     }
 
     public static SuggestionProvider<ModsScreen> listSuggestions(int i) {
-        return (_, builder) -> {
-            StringReader reader = new StringReader(builder.getInput());
-            reader.setCursor(builder.getStart());
-            if (reader.getRemainingLength() == 0 || reader.peek() != TAG_CHARACTER) return builder.buildFuture();
-            reader.read();
-            var str = reader.getRemaining();
-            char quote = '"';
-            if (str.startsWith("'")) {
-                quote = '\'';
-                reader = new StringReader(str + "'");
-            } else if (str.startsWith("\"")) {
-                reader = new StringReader(str + "\"");
-            }
-
-            String parse = StringArgumentType.string().parse(reader);
-
-            for (TagSearchType value : collectAllTags()) {
-                // Non-English tags often use characters not allowed in unquoted strings, for those we surround them with quotes using their preferred quote if supplied, and escape any remaining illegal characters
-                if (value.search().contains(parse)) {
-                    boolean useQuotes = false;
-                    for (char c : value.search().toCharArray()) {
-                        if (!StringReader.isAllowedInUnquotedString(c)) {
-                            useQuotes = true;
-                            break;
-                        }
-                    }
-                    String formattedSearch;
-                    if (useQuotes) {
-                        formattedSearch = quote + value.search().replace("\\", "\\\\").replace(quote + "", "\\" + quote) + quote;
-                    } else {
-                        formattedSearch = value.search();
-                    }
-                    builder.suggest(TAG_CHARACTER + formattedSearch);
-                }
-            }
-            return builder.buildFuture();
-        };
+        return SearchArgumentType::getSuggestions;
     }
 
     private static final DynamicCommandExceptionType ERROR_UNKNOWN_ITEM = new DynamicCommandExceptionType(
@@ -99,6 +118,18 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
 
     @Override
     public Search parse(StringReader reader) throws CommandSyntaxException {
+        return parse(reader, false);
+    }
+
+    public Search parse(StringReader reader, boolean alreadyNegating) throws CommandSyntaxException {
+        if (reader.peek() == NEGATION_CHARACTER) {
+            if (alreadyNegating) {
+                throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.readerExpectedSymbol().create("!");
+            }
+            reader.skip();
+            if (reader.getRemainingLength() == 0 || Character.isWhitespace(reader.peek())) throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.readerExpectedSymbol().create("<space>");
+            return new InvertedSearch(parse(reader, true));
+        }
         if (reader.peek() == TAG_CHARACTER) {
             reader.read();
             List<TagSearchType> tagSearchTypes = collectAllTags();
@@ -108,11 +139,11 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
             }
             return new TagSearch(name);
         }
-        // Absorbs all whitespace at the end into a blank search otherwise it throws an exception
-        if (reader.getRemaining().isBlank()) {
-            reader.setCursor(reader.getTotalLength());
-            return new StringSearch("", false);
-        }
+//        // Absorbs all whitespace at the end into a blank search otherwise it throws an exception
+//        if (reader.getRemaining().isBlank()) {
+//            reader.setCursor(reader.getTotalLength());
+//            return new StringSearch("", false);
+//        }
         int cursor = reader.getCursor();
         try {
             String parse = StringArgumentType.string().parse(reader);
@@ -154,6 +185,18 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
     public interface Search {
         boolean matches(ModsScreen screen, Mod mod);
         SearchColor getSearchColor();
+    }
+    public record InvertedSearch(Search search) implements Search {
+
+        @Override
+        public boolean matches(ModsScreen screen, Mod mod) {
+            return !search().matches(screen, mod);
+        }
+
+        @Override
+        public SearchColor getSearchColor() {
+            return search().getSearchColor();
+        }
     }
     public record StringSearch(String content, boolean isColored) implements Search {
         @Override
