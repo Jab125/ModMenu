@@ -24,6 +24,7 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.ClientSuggestionProvider;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Style;
+import net.minecraft.network.chat.TextColor;
 import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -200,9 +201,15 @@ public class MixinCommandSuggestions {
             @Local(name = "argument") ParsedArgument<ClientSuggestionProvider, ?> argument
     ) {
         if (argument.getResult() instanceof SearchArgumentType.Search search) {
-            if (search instanceof SearchArgumentType.StringSearch stringSearch && stringSearch.isColored()) return original.call(instance, i);
-
-            return (E) Style.EMPTY.withColor(search.getColor());
+            switch (search.getSearchColor()) {
+                case SearchArgumentType.InheritSearchColor _ -> {}
+                case SearchArgumentType.NoSearchColor _ -> {
+                    return (E) Style.EMPTY;
+                }
+                case SearchArgumentType.TextSearchColor(TextColor color) -> {
+                    return (E) Style.EMPTY.withColor(color);
+                }
+            }
         }
         return original.call(instance, i);
     }

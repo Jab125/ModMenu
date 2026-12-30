@@ -145,9 +145,15 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
         return "search()";
     }
 
-    public sealed interface Search {
+    public sealed interface SearchColor {}
+
+    public record InheritSearchColor() implements SearchColor {}
+    public record NoSearchColor() implements SearchColor {}
+    public record TextSearchColor(TextColor color) implements SearchColor {}
+
+    public interface Search {
         boolean matches(ModsScreen screen, Mod mod);
-        @Nullable TextColor getColor();
+        SearchColor getSearchColor();
     }
     public record StringSearch(String content, boolean isColored) implements Search {
         @Override
@@ -176,8 +182,8 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
         }
 
         @Override
-        public @Nullable TextColor getColor() {
-            return null;
+        public SearchColor getSearchColor() {
+            return isColored() ? new InheritSearchColor() : new NoSearchColor();
         }
     }
     public record TagSearch(String tag) implements Search {
@@ -186,8 +192,9 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
             return collectAllTags().stream().filter(a -> a.search().equals(tag)).findAny().map(searchType -> searchType.matches().test(screen, mod)).orElse(false);
         }
 
-        public @Nullable TextColor getColor() {
-            return collectAllTags().stream().filter(a -> a.search().equals(tag)).findAny().map(TagSearchType::color).orElse(null);
+        @Override
+        public SearchColor getSearchColor() {
+            return new TextSearchColor(collectAllTags().stream().filter(a -> a.search().equals(tag)).findAny().map(TagSearchType::color).orElse(null));
         }
     }
 }
