@@ -3,6 +3,7 @@ package com.terraformersmc.modmenu.mixin;
 import com.llamalad7.mixinextras.expression.Definition;
 import com.llamalad7.mixinextras.expression.Expression;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
@@ -12,6 +13,7 @@ import com.mojang.brigadier.ParseResults;
 import com.mojang.brigadier.StringReader;
 import com.mojang.brigadier.context.ParsedArgument;
 import com.mojang.brigadier.context.SuggestionContext;
+import com.mojang.brigadier.suggestion.Suggestion;
 import com.mojang.brigadier.tree.CommandNode;
 import com.terraformersmc.modmenu.gui.ModsScreen;
 import com.terraformersmc.modmenu.gui.widget.SearchCommandSuggestions;
@@ -218,5 +220,15 @@ public class MixinCommandSuggestions {
     
     private @Unique boolean isSearchCommandSuggestions() {
         return (Object) this instanceof SearchCommandSuggestions;
+    }
+
+    @Mixin(CommandSuggestions.SuggestionsList.class)
+    public static final class MixinSuggestionsList {
+        @Definition(id = "keepSuggestions", field = "Lnet/minecraft/client/gui/components/CommandSuggestions;keepSuggestions:Z")
+        @Expression("?.keepSuggestions = ?")
+        @WrapWithCondition(method = "useSuggestion", at = @At("MIXINEXTRAS:EXPRESSION"))
+        private boolean clearAutoComplete(CommandSuggestions instance, boolean value, @Local(name = "suggestion") Suggestion suggestion) {
+            return !(suggestion instanceof SearchArgumentType.ClearAutoCompleteSuggestion);
+        }
     }
 }

@@ -4,11 +4,15 @@ import com.mojang.brigadier.StringReader;
 import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.context.StringRange;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.DynamicCommandExceptionType;
+import com.mojang.brigadier.suggestion.Suggestion;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import com.terraformersmc.modmenu.ModMenu;
+import com.terraformersmc.modmenu.config.ModMenuConfig;
 import com.terraformersmc.modmenu.gui.ModsScreen;
 import com.terraformersmc.modmenu.util.mod.Mod;
 import net.minecraft.client.resources.language.I18n;
@@ -16,11 +20,16 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.TextColor;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 public class SearchArgumentType implements ArgumentType<SearchArgumentType.Search> {
     public static final char TAG_CHARACTER = '@';
@@ -55,29 +64,13 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
             reader = new StringReader(str + "\"");
         }
 
+        int prevCursor = reader.getCursor();
         String parse = StringArgumentType.string().parse(reader);
-        // TODO suggestions
-        /*if (reader.getRemainingLength() > 0 && reader.peek() == SPLIT_CHARACTER) {
-            reader.skip();
-            for (CompoundTagSearchType value : context.getSource().getSearch().searchTypes.compoundTags()) {
-                if (value)
-            }
-        } else */for (BasicTagSearchType value : context.getSource().getSearch().searchTypes.basicTags()) {
+        String userRawText = reader.getString().substring(prevCursor, reader.getCursor());
+        for (BasicTagSearchType value : context.getSource().getSearch().searchTypes.basicTags()) {
             // Non-English tags often use characters not allowed in unquoted strings, for those we surround them with quotes using their preferred quote if supplied, and escape any remaining illegal characters
             if (value.search().contains(parse)) {
-                boolean useQuotes = false;
-                for (char c : value.search().toCharArray()) {
-                    if (!StringReader.isAllowedInUnquotedString(c)) {
-                        useQuotes = true;
-                        break;
-                    }
-                }
-                String formattedSearch;
-                if (useQuotes) {
-                    formattedSearch = quote + value.search().replace("\\", "\\\\").replace(quote + "", "\\" + quote) + quote;
-                } else {
-                    formattedSearch = value.search();
-                }
+                String formattedSearch = quoteString(value.search(), quote);
                 formattedSearch = TAG_CHARACTER + formattedSearch;
 
                 if (inverted) formattedSearch = NEGATION_CHARACTER + formattedSearch;
@@ -85,7 +78,96 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
                 builder.suggest(formattedSearch);
             }
         }
+        for (CompoundTagSearchType value : context.getSource().getSearch().searchTypes.compoundTags()) {
+            // Non-English tags often use characters not allowed in unquoted strings, for those we surround them with quotes using their preferred quote if supplied, and escape any remaining illegal characters
+            if (value.search().equals(parse) && reader.getRemainingLength() > 0 && reader.peek() == SPLIT_CHARACTER) {
+                reader.skip();
+                String formattedSearch = userRawText;
+                formattedSearch = TAG_CHARACTER + formattedSearch;
+
+                if (inverted) formattedSearch = NEGATION_CHARACTER + formattedSearch;
+
+                formattedSearch += SPLIT_CHARACTER;
+
+                final String finalFormattedSearch = formattedSearch;
+                str = reader.getRemaining();
+                if (str.startsWith("'")) {
+                    quote = '\'';
+                    reader = new StringReader(str + "'");
+                } else if (str.startsWith("\"")) {
+                    quote = '"';
+                    reader = new StringReader(str + "\"");
+                }
+                String finalParse = StringArgumentType.string().parse(reader);
+                final char finalQuote = quote;
+                value.autocomplete().provide(context.getSource(), suggestion -> {
+                    if (suggestion.contains(finalParse)) {
+                        builder.suggest(finalFormattedSearch + quoteString(suggestion, finalQuote));
+                    }
+                });
+
+            } else if (value.search().contains(parse)) {
+                String formattedSearch = quoteString(value.search, quote);
+                formattedSearch = TAG_CHARACTER + formattedSearch;
+
+                if (inverted) formattedSearch = NEGATION_CHARACTER + formattedSearch;
+
+                formattedSearch += SPLIT_CHARACTER;
+
+                suggestSpecial(builder, formattedSearch);
+            }
+        }
         return builder.buildFuture();
+    }
+
+    private static final MethodHandle RESULT_HANDLE = createResultMethodHandle();
+
+    private static List<Suggestion> getResult(SuggestionsBuilder builder) {
+        try {
+            return (List<Suggestion>) RESULT_HANDLE.invokeExact(builder);
+        } catch (Throwable t) {
+            throw new AssertionError("Failed to invoke method handle for SuggestionsBuilder.result!", t);
+        }
+    }
+
+    private static MethodHandle createResultMethodHandle() {
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(SuggestionsBuilder.class, MethodHandles.lookup());
+            return lookup.findVarHandle(SuggestionsBuilder.class, "result", List.class).toMethodHandle(VarHandle.AccessMode.GET);
+        } catch (Throwable t) {
+            throw new AssertionError("Failed to get method handle for SuggestionsBuilder.result!", t);
+        }
+    }
+
+    private static SuggestionsBuilder suggestSpecial(SuggestionsBuilder builder, final String text) {
+        if (text.equals(builder.getRemaining())) {
+            return builder;
+        }
+        getResult(builder).add(new ClearAutoCompleteSuggestion(StringRange.between(builder.getStart(), builder.getInput().length()), text));
+        return builder;
+    }
+
+    public static class ClearAutoCompleteSuggestion extends Suggestion {
+        public ClearAutoCompleteSuggestion(StringRange range, String text) {
+            super(range, text);
+        }
+    }
+
+    private static String quoteString(String value, char quote) {
+        boolean useQuotes = false;
+        for (char c : value.toCharArray()) {
+            if (!StringReader.isAllowedInUnquotedString(c)) {
+                useQuotes = true;
+                break;
+            }
+        }
+        String formattedSearch;
+        if (useQuotes) {
+            formattedSearch = quote + value.replace("\\", "\\\\").replace(quote + "", "\\" + quote) + quote;
+        } else {
+            formattedSearch = value;
+        }
+        return formattedSearch;
     }
 
     interface BasicModPredicate {
@@ -96,10 +178,14 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
         boolean matches(ModsScreen screen, Mod mod, String rhs);
     }
 
+    interface AutocompleteProvider {
+        void provide(ModsScreen screen, Consumer<String> consumer);
+    }
+
     public record SearchTypes(List<BasicTagSearchType> basicTags, List<CompoundTagSearchType> compoundTags) {}
 
     public record BasicTagSearchType(String search, BasicModPredicate matches, @Nullable TextColor color) {}
-    public record CompoundTagSearchType(String search, CompoundModPredicate matches, @Nullable TextColor color) {}
+    public record CompoundTagSearchType(String search, CompoundModPredicate matches, AutocompleteProvider autocomplete, @Nullable TextColor color) {}
 
     private static final TextColor CONFIGURABLE_COLOR = TextColor.GOLD;
     private static final TextColor HAS_UPDATE_COLOR = TextColor.fromRgb(0xb29be5);
@@ -110,6 +196,14 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
         return List.of(
                 new CompoundTagSearchType("author", (_, mod, search) -> {
                     return mod.getAuthors().stream().anyMatch(search::equals);
+                }, (screen, provider) -> {
+                    ModMenu.MODS.values().stream().filter(mod -> {
+                        if (ModMenuConfig.CONFIG_MODE.getValue()) {
+                            return screen.getModHasConfigScreen(mod.getId());
+                        } else {
+                            return !mod.isHidden();
+                        }
+                    }).map(Mod::getAuthors).flatMap(Collection::stream).distinct().forEach(provider);
                 }, TextColor.fromRgb(0xe59bb2)) // TODO color tbd
         );
     }
@@ -175,14 +269,6 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
                 }
                 return new CompoundTagSearch(name, argument, compoundTagSearchType.get());
             } else {
-//            if (compoundTagSearchType.isPresent()) {
-//                if (reader.getRemainingLength() > 0 && reader.peek() == SPLIT_CHARACTER) {
-//
-//                } else {
-//                    throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.readerExpectedSymbol().create(":");
-//                }
-//            } else if (reader.getRemainingLength() > 0 && reader.peek() == SPLIT_CHARACTER) throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.readerExpectedSymbol().create(":");
-
                 List<BasicTagSearchType> basicTagSearchTypes = (source != null ? source.getSearch().searchTypes : collectAllTags()).basicTags();
                 Optional<BasicTagSearchType> basicTagSearchType = basicTagSearchTypes.stream().filter(a -> a.search().equals(name)).findAny();
                 if (basicTagSearchType.isEmpty()) {
@@ -191,11 +277,7 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
                 return new BasicTagSearch(name, basicTagSearchType.get());
             }
         }
-//        // Absorbs all whitespace at the end into a blank search otherwise it throws an exception
-//        if (reader.getRemaining().isBlank()) {
-//            reader.setCursor(reader.getTotalLength());
-//            return new StringSearch("", false);
-//        }
+
         int cursor = reader.getCursor();
         try {
             String parse = StringArgumentType.string().parse(reader);
