@@ -19,6 +19,7 @@ import org.jspecify.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiPredicate;
 
@@ -55,7 +56,7 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
 
         String parse = StringArgumentType.string().parse(reader);
 
-        for (TagSearchType value : collectAllTags()) {
+        for (TagSearchType value : context.getSource().getSearch().searchTypes) {
             // Non-English tags often use characters not allowed in unquoted strings, for those we surround them with quotes using their preferred quote if supplied, and escape any remaining illegal characters
             if (value.search().contains(parse)) {
                 boolean useQuotes = false;
@@ -81,13 +82,12 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
         return builder.buildFuture();
     }
 
-    record TagSearchType(String search, BiPredicate<ModsScreen, Mod> matches, @Nullable TextColor color) {}
+    public record TagSearchType(String search, BiPredicate<ModsScreen, Mod> matches, @Nullable TextColor color) {}
 
     private static final TextColor CONFIGURABLE_COLOR = TextColor.GOLD;
     private static final TextColor HAS_UPDATE_COLOR = TextColor.fromRgb(0xb29be5);
 
-    // there is no need to cache this
-    private static List<TagSearchType> collectAllTags() {
+    public static List<TagSearchType> collectAllTags() {
         List<TagSearchType> searchKeys = new ArrayList<>();
         for (Mod.Badge badge : Mod.Badge.values()) {
             String searchKey = badge.getSearchKey();
@@ -118,10 +118,15 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
 
     @Override
     public Search parse(StringReader reader) throws CommandSyntaxException {
-        return parse(reader, false);
+        return parse(reader, null);
     }
 
-    public Search parse(StringReader reader, boolean alreadyNegating) throws CommandSyntaxException {
+    @Override
+    public <S> Search parse(StringReader reader, @Nullable S source) throws CommandSyntaxException {
+        return parse(reader, source instanceof ModsScreen screen ? screen : null, false);
+    }
+
+    public Search parse(StringReader reader, @Nullable ModsScreen source, boolean alreadyNegating) throws CommandSyntaxException {
         if (reader.peek() == NEGATION_CHARACTER) {
             if (alreadyNegating) {
                 throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.readerExpectedSymbol().create("!");
@@ -132,12 +137,13 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
         }
         if (reader.peek() == TAG_CHARACTER) {
             reader.read();
-            List<TagSearchType> tagSearchTypes = collectAllTags();
+            List<TagSearchType> tagSearchTypes = source != null ? source.getSearch().searchTypes : collectAllTags();
             String name = StringArgumentType.string().parse(reader);
-            if (tagSearchTypes.stream().noneMatch(a -> a.search().equals(name))) {
+            Optional<TagSearchType> tagSearchType = tagSearchTypes.stream().filter(a -> a.search().equals(name)).findAny();
+            if (tagSearchType.isEmpty()) {
                 throw ERROR_UNKNOWN_ITEM.createWithContext(reader, TAG_CHARACTER + name);
             }
-            return new TagSearch(name);
+            return new TagSearch(name, tagSearchType.get());
         }
 //        // Absorbs all whitespace at the end into a blank search otherwise it throws an exception
 //        if (reader.getRemaining().isBlank()) {
@@ -180,7 +186,7 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
 
     public record InheritSearchColor() implements SearchColor {}
     public record NoSearchColor() implements SearchColor {}
-    public record TextSearchColor(TextColor color) implements SearchColor {}
+    public record TextSearchColor(@Nullable TextColor color) implements SearchColor {}
 
     public interface Search {
         boolean matches(ModsScreen screen, Mod mod);
@@ -229,15 +235,15 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
             return isColored() ? new InheritSearchColor() : new NoSearchColor();
         }
     }
-    public record TagSearch(String tag) implements Search {
+    public record TagSearch(String tag, TagSearchType searchType) implements Search {
         @Override
         public boolean matches(ModsScreen screen, Mod mod) {
-            return collectAllTags().stream().filter(a -> a.search().equals(tag)).findAny().map(searchType -> searchType.matches().test(screen, mod)).orElse(false);
+            return searchType.matches().test(screen, mod);
         }
 
         @Override
         public SearchColor getSearchColor() {
-            return new TextSearchColor(collectAllTags().stream().filter(a -> a.search().equals(tag)).findAny().map(TagSearchType::color).orElse(null));
+            return new TextSearchColor(searchType().color());
         }
     }
 }
