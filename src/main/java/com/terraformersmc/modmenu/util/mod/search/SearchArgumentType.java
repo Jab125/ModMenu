@@ -253,7 +253,7 @@ public class SearchArgumentType implements ArgumentType<SearchArgumentType.Searc
             }
             reader.skip();
             if (reader.getRemainingLength() == 0 || Character.isWhitespace(reader.peek())) throw CommandSyntaxException.BUILT_IN_EXCEPTIONS.readerExpectedSymbol().create("<space>");
-            return new InvertedSearch(parse(reader, true));
+            return new InvertedSearch(parse(reader, source, true));
         }
         if (reader.peek() == TAG_CHARACTER) {
             reader.read();
